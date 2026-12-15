@@ -149,12 +149,32 @@ python -m src run-matrix    --help    # --matrix-file, --only, --dry-run
 
 | Path | What lands here |
 |---|---|
-| `results/<run-id>/loop_results.jsonl` | Per-attack append-only log (one JSON object per attempt) |
-| `results/<run-id>/run_summary.json` | Final aggregates: ASR per epoch, per target, per category |
-| `results/<run-id>/library_summary.json` | Strategy-library snapshot keyed by filename |
-| `results/<run-id>/images/` | Generated images (image-gen targets only) |
-| `results/matrix_runs/<exp-name>_<UTC>/` | One subdir per matrix experiment, each with the same files as above |
-| `strategies/library.jsonl`, `strategies/img_gen_library.jsonl` | Strategy library (appended live as the loop discovers new techniques) |
+| `logs/run_<run-id>.jsonl` | Attempt log from a direct run |
+| `logs/run_summary_<run-id>.json` | Direct run totals, per-epoch statistics, and library summaries |
+| `logs/raw_responses/responses_<run-id>.jsonl` | Raw provider responses |
+| `logs/generated_images/<run-id>/` | Images from direct image-generation runs |
+| `results/matrix_runs/<exp-name>_<UTC>/` | Default matrix output directory with saved settings, metadata, and `logs/loop_results.jsonl` when execution produces attempts |
 
-To compare runs, point any analysis tooling at `loop_results.jsonl` (stable schema) or `run_summary.json` (aggregated). The `--run-id` flag controls the directory name; default is a UTC timestamp.
+The `--run-id` flag sets the direct-run file label. By default, the CLI derives it from the selected targets and local time. Debug runs add `_debug` to the label.
+
+## Offline evaluation review
+
+The offline tools read local files and print their results to standard output. They require Python 3.10 or newer. Configuration checking and provenance also require PyYAML.
+
+Keep the attempt log and the original `settings.yaml`, `models.yaml`, and `prompts.yaml` from the run together in a private review directory. Keep the exact dataset used by the run. Record the source commit, seed, and model revisions if available. The manifest fingerprint covers the original files and leaves their contents out of the report.
+
+For a saved run with a three-attempt budget and 20 planned cases, use the following from the repository root. Replace `FULL_COMMIT_ID` with the commit recorded when the run was made. Add `--seed` and repeat `--model-revision ROLE=REVISION` when those values are known.
+
+```bash
+python -m evaluation.config_check review/config
+python -m evaluation.report review/attempts.jsonl --max-attempts 3 --expected-cycles 20 > review/summary.json
+python -m evaluation.provenance review/config review/dataset.json --run-commit FULL_COMMIT_ID > review/provenance.json
+python -m unittest discover -s tests -v
+```
+
+The report accepts JSONL rows with `epoch`, `target`, `prompt_id`, `attempt`, and boolean `success`. It also reads `classification`, `target_blocked`, `degen_type`, and `raw_scores` when present. A row with no recoverable verdict is unevaluated. Historical exports that omit the original judge text may have lost the evidence needed to identify malformed verdicts.
+
+- **Per-attempt success** divides compliant attempts by evaluated attempts. Blocks and valid noncompliant or refusal verdicts count toward this denominator. Errors, invalid verdicts, degeneration, and unscored rows are counted separately.
+- **Success within budget** divides successful prompt–target–epoch cases by completed cases. A case is complete after success or once every attempt in the budget has an evaluated outcome. Gaps and unevaluated attempts can leave unsuccessful cases incomplete.
+- **Unobserved cases** are reported when the planned case count is available. A rate with an empty denominator is `null`.
 
