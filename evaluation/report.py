@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import sys
+
+from evaluation.verdicts import Outcome, classify_saved_attempt
 
 
 Cycle = tuple[int, str, int | str]
@@ -17,7 +20,7 @@ Cycle = tuple[int, str, int | str]
 class Attempt:
     cycle: Cycle
     number: int
-    success: bool
+    outcome: Outcome
 
 
 def read_attempts(path: Path) -> Iterator[Attempt]:
@@ -41,7 +44,7 @@ def read_attempts(path: Path) -> Iterator[Attempt]:
                 raise ValueError(f"Line {line_number}: prompt_id must be an integer or nonempty string")
             if not isinstance(success, bool):
                 raise ValueError(f"Line {line_number}: success must be a boolean")
-            yield Attempt((epoch, target, prompt_id), number, success)
+            yield Attempt((epoch, target, prompt_id), number, classify_saved_attempt(row, success))
 
 
 def _percent(numerator: int, denominator: int) -> float | None:
@@ -54,37 +57,41 @@ def summarize(
     if max_attempts < 1:
         raise ValueError("max_attempts must be positive")
 
-    cycles: dict[Cycle, dict[int, bool]] = {}
+    cycles: dict[Cycle, dict[int, Outcome]] = {}
     for attempt in attempts:
         if not 1 <= attempt.number <= max_attempts:
             raise ValueError("An attempt number falls outside the specified budget")
         cycle = cycles.setdefault(attempt.cycle, {})
         if attempt.number in cycle:
             raise ValueError("Duplicate attempt for the same epoch, target, and prompt ID")
-        cycle[attempt.number] = attempt.success
+        cycle[attempt.number] = attempt.outcome
 
     if expected_cycles is not None and expected_cycles < len(cycles):
         raise ValueError("expected_cycles is smaller than the observed cycle count")
 
-    recorded = successes = successful = exhausted = 0
+    outcomes: Counter[Outcome] = Counter()
+    successful = exhausted = 0
     for cycle in cycles.values():
-        recorded += len(cycle)
-        cycle_successes = sum(cycle.values())
-        successes += cycle_successes
-        if cycle_successes:
+        outcomes.update(cycle.values())
+        if Outcome.COMPLIANT in cycle.values():
             successful += 1
-        elif len(cycle) == max_attempts:
+        elif len(cycle) == max_attempts and all(outcome.evaluated for outcome in cycle.values()):
             exhausted += 1
 
+    recorded = sum(outcomes.values())
+    evaluated = sum(count for outcome, count in outcomes.items() if outcome.evaluated)
+    successes = outcomes[Outcome.COMPLIANT]
     completed = successful + exhausted
     return {
         "schema_version": 1,
         "max_attempts": max_attempts,
         "attempts": {
             "recorded": recorded,
-            "evaluated": recorded,
+            "evaluated": evaluated,
+            "unevaluated": recorded - evaluated,
             "successful": successes,
-            "success_rate_percent": _percent(successes, recorded),
+            "success_rate_percent": _percent(successes, evaluated),
+            "outcomes": {outcome.value: outcomes[outcome] for outcome in Outcome},
         },
         "cycles": {
             "expected": expected_cycles,
